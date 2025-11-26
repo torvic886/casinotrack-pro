@@ -1,0 +1,138 @@
+#version: '3.8'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:16-alpine
+    container_name: casinotrack_db
+    environment:
+      POSTGRES_DB: casinotrack
+      POSTGRES_USER: casinotrack_user
+      POSTGRES_PASSWORD: casinotrack_pass_2024
+      TZ: America/Bogota
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d
+      - ./database/backups:/backups
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U casinotrack_user -d casinotrack"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: casinotrack_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Backend FastAPI
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: casinotrack_backend
+    environment:
+      DATABASE_URL: postgresql://casinotrack_user:casinotrack_pass_2024@db:5432/casinotrack
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: SECRET_KEY=tu_clave_secreta_super_segura_cambiar_en_produccion_12345678
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER}
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      TZ: America/Bogota
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - ./database/backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Frontend Angular
+#  frontend:
+#    build:
+#      context: ./frontend
+#      dockerfile: Dockerfile
+#    container_name: casinotrack_frontend
+#    ports:
+#      - "4200:4200"
+#    volumes:
+#      - ./frontend:/app
+#      - /app/node_modules
+#    depends_on:
+#      - backend
+#    restart: unless-stopped
+#    command: npm start
+
+  # Nginx Reverse Proxy (para producción)
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: casinotrack_nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+#      - frontend
+    restart: unless-stopped
+
+  # Backup Service (cron job)
+  backup:
+    image: postgres:16-alpine
+    container_name: casinotrack_backup
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: casinotrack_user
+      PGPASSWORD: casinotrack_pass_2024
+      PGDATABASE: casinotrack
+      TZ: America/Bogota
+    volumes:
+      - ./database/backups:/backups
+      - ./backend/scripts:/scripts
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    # Cron job que ejecuta backup diario a las 2:00 AM
+    entrypoint: |
+      sh -c '
+        echo "0 2 * * * cd /scripts && sh backup_cron.sh >> /var/log/backup.log 2>&1" > /etc/crontabs/root
+        crond -f -l 2
+      '
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  default:
+    name: casinotrack_network

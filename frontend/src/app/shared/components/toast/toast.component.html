@@ -1,0 +1,7 @@
+<div class="toast-wrapper">
+  @for (t of toastService.toasts(); track t.id) {
+    <div class="toast" [class.success]="t.type === 'success'" [class.error]="t.type === 'error'">
+      <span>{{ t.message }}</span>
+    </div>
+  }
+</div>
